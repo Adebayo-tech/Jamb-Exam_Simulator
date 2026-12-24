@@ -314,6 +314,10 @@ small,.small{font-size:13px}
 .pwa-card b{display:block;font-size:13.5px;color:var(--p-d)}
 .pwa-card span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.4}
 .pwa-card .grow{flex:1;min-width:150px}
+/* formulas and passages */
+.q-text .katex-display,.opt .katex-display,.passage .katex-display{margin:.5em 0;overflow-x:auto;overflow-y:hidden;padding:2px 0}
+.opt>span{min-width:0;overflow-x:auto}
+.passage-body{white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -358,6 +362,75 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 const lsDel = k => { try { localStorage.removeItem(k); } catch (e) {} };
 const parseQuery = q => Object.fromEntries(new URLSearchParams(q || ''));
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+/* ---------- Question formatting: maths, chemistry, bold etc. and passages ---------- */
+const FMT_TAGS = { b: 'strong', strong: 'strong', i: 'em', em: 'em', u: 'u', sup: 'sup', sub: 'sub' };
+/* $$..$$  \[..\]  \(..\)  $..$   (a price such as "$5 and $10" is left as text) */
+const TEX_RE = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?![\s$])((?:\\.|[^$\\\n])*?(?:\\.|[^\s$\\]))\$(?!\d)/g;
+const texOptions = display => ({ displayMode: display, throwOnError: false, strict: 'ignore' });
+function texHtml(src, display) {
+  if (TEX.ready) { try { return window.katex.renderToString(src, texOptions(display)); } catch (e) {} }
+  return `<span class="tex-wait" data-d="${display ? 1 : 0}">${esc(src)}</span>`;
+}
+/* Everything is escaped; only the plain formatting tags below are switched back on. */
+function plainHtml(t, open) {
+  return esc(t)
+    .replace(/&lt;(\/?)(sup|sub|strong|em|b|i|u)&gt;/gi, (m, close, name) => {
+      const tag = FMT_TAGS[name.toLowerCase()];
+      if (!close) { open.push(tag); return `<${tag}>`; }
+      const at = open.lastIndexOf(tag);
+      if (at < 0) return '';
+      open.splice(at, 1);
+      return `</${tag}>`;
+    })
+    .replace(/&lt;br\s*\/?&gt;\n?/gi, '<br>')
+    .replace(/&lt;\/p&gt;\n?/gi, '<br>')
+    .replace(/&lt;p&gt;/gi, '')
+    .replace(/&amp;(nbsp|times|divide|plusmn|minus|deg|le|ge|ne|pi|theta|radic|rarr|micro|frac12|frac14|frac34|#\d{2,5});/g, '&$1;');
+}
+function fmt(value) {
+  const s = String(value ?? '').replace(/\\\$/g, '\u0000'), open = [];
+  const plain = t => plainHtml(t.replace(/\u0000/g, '$'), open);
+  let out = '', last = 0;
+  for (const m of s.matchAll(TEX_RE)) {
+    const src = (m[1] ?? m[2] ?? m[3] ?? m[4]).replace(/\u0000/g, '\\$');
+    out += plain(s.slice(last, m.index)) + texHtml(src, m[1] !== undefined || m[2] !== undefined);
+    last = m.index + m[0].length;
+  }
+  out += plain(s.slice(last));
+  return out + open.reverse().map(t => `</${t}>`).join('');
+}
+/* KaTeX loads in the background, so a slow network never delays the app. */
+const TEX = { ready: false };
+(function loadKatex() {
+  const base = 'https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/';
+  const add = (tag, attrs, done) => {
+    const el = document.createElement(tag);
+    Object.assign(el, attrs, { crossOrigin: 'anonymous' });
+    el.onload = done || null;
+    document.head.appendChild(el);
+    return el;
+  };
+  const finish = () => {
+    TEX.ready = true;
+    $$('.tex-wait').forEach(el => window.katex.render(el.textContent, el, texOptions(el.dataset.d === '1')));
+  };
+  add('link', { rel: 'stylesheet', href: base + 'katex.min.css', integrity: 'sha384-5TcZemv2l/9On385z///+d7MSYlvIEw9FuZTIdZ14vJLqWphw7e7ZPuOiCHJcFCP' });
+  add('script', { src: base + 'katex.min.js', integrity: 'sha384-cMkvdD8LoxVzGF/RPUKAcvmm49FQ0oxwDF3BGKtDXcEc+T1b2N+teh/OJfpU0jr6' }, () => {
+    add('script', { src: base + 'contrib/mhchem.min.js', integrity: 'sha384-F2ptQFZqNJuqfGGl28mIXyQ5kXH48spn7rcoS0Y9psqIKAcZPLd1NzwFlm/bl1mH' }, finish).onerror = finish;
+  });
+})();
+/* A comprehension question is written as:  [passage: Title]passage text[/passage] the question */
+function splitPassage(value) {
+  const text = String(value ?? '');
+  const m = text.match(/\[passage(?::([^\]]*))?\]([\s\S]*?)\[\/passage\]/i);
+  if (!m) return { title: '', body: '', text };
+  return { title: (m[1] || '').trim() || 'Read the passage', body: m[2].trim(), text: text.replace(m[0], '').trim() };
+}
+function questionHtml(value) {
+  const p = splitPassage(value);
+  return (p.body ? `<div class="passage"><h4>${fmt(p.title)}</h4><div class="passage-body">${fmt(p.body)}</div></div>` : '') + `<div class="q-text">${fmt(p.text)}</div>`;
+}
+
 function errMsg(e) { return (e && e.message) || 'Something went wrong. Please try again.'; }
 
 /* icons (inline SVG, stroke-based) */
@@ -1242,6 +1315,7 @@ function drawExam() {
   const subjQs = bySubj[curSubj] || [];
   const curPos = subjQs.indexOf(STUD.idx);
   const ansCount = Object.keys(STUD.answers).length;
+  const oldP = $('.passage'), keep = oldP && { key: oldP.textContent, top: oldP.scrollTop };
   setApp(`<div class="exam">
     <div class="exam-top"><div class="row"><div class="logo">${logoMark(30)}<span>${esc(STUD.school || 'Exam')}</span></div><div class="grow"></div>
       <div class="timer" id="timer">${ic('clock', 18)} <span id="tclock">--:--</span></div>
@@ -1252,8 +1326,8 @@ function drawExam() {
       ${q ? `<div class="q-card" id="qcard">
         <div class="q-head"><span class="q-num">Question ${curPos + 1} of ${subjQs.length}</span><button class="btn-icon ${STUD.flags[q.id] ? 'on' : ''}" data-action="flag-q" data-id="${q.id}" title="Flag for review">${ic('flag', 18)}</button></div>
         ${q.image_url ? `<div class="q-img"><img src="${esc(imgUrl(q.image_url))}" alt="" loading="lazy" onerror="this.parentNode.remove()"></div>` : ''}
-        <div class="q-text">${esc(q.text)}</div>
-        <div class="opts" id="opts">${['a', 'b', 'c', 'd'].map(k => `<button class="opt ${STUD.answers[q.id] === k.toUpperCase() ? 'sel' : ''}" data-action="pick" data-id="${q.id}" data-k="${k.toUpperCase()}"><b>${k.toUpperCase()}</b><span>${esc(q[k] || '')}</span></button>`).join('')}</div>
+        ${questionHtml(q.text)}
+        <div class="opts" id="opts">${['a', 'b', 'c', 'd'].map(k => `<button class="opt ${STUD.answers[q.id] === k.toUpperCase() ? 'sel' : ''}" data-action="pick" data-id="${q.id}" data-k="${k.toUpperCase()}"><b>${k.toUpperCase()}</b><span>${fmt(q[k])}</span></button>`).join('')}</div>
       </div>` : '<div class="empty">No questions.</div>'}
       <div class="q-foot"><button class="btn btn-ghost" data-action="prev-q" ${curPos <= 0 ? 'disabled' : ''}>${ic('left', 16)} Previous</button><div class="grow"></div>
         <button class="btn btn-soft" data-action="next-q" ${curPos >= subjQs.length - 1 ? 'disabled' : ''}>Next ${ic('right', 16)}</button></div>
@@ -1263,6 +1337,8 @@ function drawExam() {
       <div class="qgrid" style="margin-top:8px">${subjQs.map((i, k) => { const x = qs[i]; const st = STUD.answers[x.id] ? 'ans' : ''; const fl = STUD.flags[x.id] ? 'flag' : ''; const cu = i === STUD.idx ? 'cur' : ''; return `<button class="qn ${st} ${fl} ${cu}" data-action="goto-q" data-i="${i}">${k + 1}</button>`; }).join('')}</div>
       <div class="legend"><span><i class="qn ans" style="display:inline-flex;width:20px;height:20px;font-size:10px">1</i> answered</span><span><i class="qn" style="display:inline-flex;width:20px;height:20px;font-size:10px">2</i> empty</span><span><i class="qn flag" style="display:inline-flex;width:20px;height:20px;font-size:10px">3</i> flagged</span></div></div></aside>
     </div></div>`);
+  const newP = $('.passage');
+  if (keep && newP && newP.textContent === keep.key) newP.scrollTop = keep.top;
   updateTimer();
 }
 ACTIONS['subj-tab'] = el => { const sid = +el.dataset.sid; const bySubj = {}; STUD.qs.forEach((x, i) => { (bySubj[x.subject_id] ||= []).push(i); }); const list = bySubj[sid] || []; const firstUnanswered = list.find(i => !STUD.answers[STUD.qs[i].id]); STUD.idx = firstUnanswered ?? list[0] ?? STUD.idx; drawExam(); };
@@ -1336,8 +1412,8 @@ async function studentReviewPage(parts) {
   if (!r || !r.ok) return go('s/' + slug);
   setApp(`<div class="wrap">${studentTopbar(slug)}<div class="card mt"><div class="card-h"><h3>${ic('eye', 20)} Review</h3><a class="btn btn-ghost btn-sm" href="#/s/${esc(slug)}/result/${esc(token)}">Back to result</a></div>
     <div class="col">${(r.questions || []).map((q, i) => `<div class="review-q"><div class="q-head"><span class="q-num">Q${i + 1}</span><span class="chip ${q.is_correct ? 'ok' : 'bad'}">${q.is_correct ? 'Correct' : 'Wrong'}</span></div>
-      ${q.image_url ? `<div class="q-img"><img src="${esc(imgUrl(q.image_url))}" alt="Question diagram"></div>` : ''}<div class="q-text">${esc(q.text)}</div><div class="opts">${['A', 'B', 'C', 'D'].map(k => { const sel = q.selected === k, cor = q.correct === k; const cls = cor ? 'ok' : sel ? 'bad' : ''; return `<div class="opt static ${cls}"><b>${k}</b><span>${esc(q[k.toLowerCase()] || '')}</span>${cor ? '<span class="tiny" style="margin-left:auto;color:var(--ok)">correct</span>' : sel ? '<span class="tiny" style="margin-left:auto;color:var(--bad)">your answer</span>' : ''}</div>`; }).join('')}</div>
-      ${q.explanation ? `<div class="expl">${ic('info', 16)} <div>${esc(q.explanation)}</div></div>` : ''}</div>`).join('')}</div></div></div>`);
+      ${q.image_url ? `<div class="q-img"><img src="${esc(imgUrl(q.image_url))}" alt="Question diagram"></div>` : ''}${questionHtml(q.text)}<div class="opts">${['A', 'B', 'C', 'D'].map(k => { const sel = q.selected === k, cor = q.correct === k; const cls = cor ? 'ok' : sel ? 'bad' : ''; return `<div class="opt static ${cls}"><b>${k}</b><span>${fmt(q[k.toLowerCase()])}</span>${cor ? '<span class="tiny" style="margin-left:auto;color:var(--ok)">correct</span>' : sel ? '<span class="tiny" style="margin-left:auto;color:var(--bad)">your answer</span>' : ''}</div>`; }).join('')}</div>
+      ${q.explanation ? `<div class="expl">${ic('info', 16)} <div>${fmt(q.explanation)}</div></div>` : ''}</div>`).join('')}</div></div></div>`);
 }
 
 function studentHistoryPage(slug) {
@@ -1717,7 +1793,7 @@ ACTIONS['import-file'] = async el => {
   });
   $('#impPreview').innerHTML = `<div class="alert ${I.bad.length ? 'warn' : 'ok'}">${ic(I.bad.length ? 'alert' : 'checkcircle', 18)}<div><b>${I.rows.length}</b> row${I.rows.length === 1 ? '' : 's'} ready${I.bad.length ? `, <b>${I.bad.length}</b> will be skipped` : ''}.</div></div>
     ${I.bad.length ? `<div class="small" style="margin-top:8px;max-height:110px;overflow:auto">${I.bad.slice(0, 20).map(b => `Row ${b.row}: ${esc(b.reason)}`).join('<br>')}${I.bad.length > 20 ? '<br>…' : ''}</div>` : ''}
-    ${I.rows.slice(0, 3).map(r => `<div class="card flat" style="margin-top:8px;padding:10px 14px"><span class="chip">${esc(r.subject)}</span> <span class="chip p">${esc(r.topic)}</span><div class="small" style="margin-top:4px">${esc(r.question || '')}</div></div>`).join('')}`;
+    ${I.rows.slice(0, 3).map(r => `<div class="card flat" style="margin-top:8px;padding:10px 14px"><span class="chip">${esc(r.subject)}</span> <span class="chip p">${esc(r.topic)}</span><div class="small" style="margin-top:4px">${splitPassage(r.question).body ? '<span class="chip">has passage</span> ' : ''}${fmt(splitPassage(r.question).text)}</div></div>`).join('')}`;
   $('#impGo').disabled = !I.rows.length;
 };
 ACTIONS['import-go'] = async () => {
