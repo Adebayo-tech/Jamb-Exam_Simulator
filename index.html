@@ -318,6 +318,11 @@ small,.small{font-size:13px}
 .q-text .katex-display,.opt .katex-display,.passage .katex-display{margin:.5em 0;overflow-x:auto;overflow-y:hidden;padding:2px 0}
 .opt>span{min-width:0;overflow-x:auto}
 .passage-body{white-space:pre-wrap}
+.del-btn{color:var(--bad)}
+.topic-acts{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin-top:6px}
+.link-btn{background:none;border:none;padding:0;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;color:var(--p)}
+.link-btn.del-btn{color:var(--bad)}
+.qlist{max-height:60vh;overflow:auto;margin:12px 0}
 </style>
 </head>
 <body>
@@ -1758,8 +1763,11 @@ async function pgBank() {
   const total = cat.reduce((a, s) => a + subjCount(s), 0);
   $('#page').innerHTML = `<div class="page-h"><div><h2>Question bank</h2><p>${num(total)} questions in ${cat.reduce((a, s) => a + s.topics.length, 0)} topics. Schools cannot see this list; students only see the questions in their own exam.</p></div>
     <div class="row wrap"><button class="btn btn-ghost" data-action="subject-new">Add subject</button><button class="btn btn-ghost" data-action="import-open" data-kind="topics">${ic('upload', 18)} Import topics</button><button class="btn btn-primary" data-action="import-open" data-kind="questions">${ic('upload', 18)} Import questions</button></div></div>
-    <div class="col">${cat.map(s => `<div class="card"><div class="card-h"><h3>${ic('book', 20)} ${esc(s.name)} <span class="chip mono" style="font-weight:600">${esc(s.code)}</span></h3><span class="chip ${subjCount(s) ? 'p' : ''}">${num(subjCount(s))} questions</span></div>
-      ${s.topics.length ? `<div class="subj-grid">${s.topics.map(t => `<div class="subj" style="cursor:default"><span>${esc(t.name)}<small>${t.question_count} question${t.question_count === 1 ? '' : 's'}</small></span></div>`).join('')}</div>` : '<p class="muted small">No topics yet. Import the topic list for this subject first.</p>'}</div>`).join('')}</div>`;
+    <div class="col">${cat.map(s => `<div class="card"><div class="card-h"><h3>${ic('book', 20)} ${esc(s.name)} <span class="chip mono" style="font-weight:600">${esc(s.code)}</span></h3><div class="row gap-s" style="flex-wrap:wrap"><span class="chip ${subjCount(s) ? 'p' : ''}">${num(subjCount(s))} questions</span>
+        ${subjCount(s) ? `<button class="btn btn-ghost btn-sm del-btn" data-action="subject-clear" data-id="${s.id}">Delete all questions</button>` : ''}
+        ${s.is_compulsory ? '' : `<button class="btn btn-ghost btn-sm del-btn" data-action="subject-delete" data-id="${s.id}">Delete subject</button>`}</div></div>
+      ${s.topics.length ? `<div class="subj-grid">${s.topics.map(t => `<div class="subj" style="cursor:default"><span>${esc(t.name)}<small>${t.question_count} question${t.question_count === 1 ? '' : 's'}</small>
+        <span class="topic-acts"><button type="button" class="link-btn" data-action="qlist-open" data-id="${t.id}">View questions</button><button type="button" class="link-btn del-btn" data-action="topic-delete" data-id="${t.id}">Delete topic</button></span></span></div>`).join('')}</div>` : '<p class="muted small">No topics yet. Import the topic list for this subject first.</p>'}</div>`).join('')}</div>`;
 }
 const subjCount = s => (s.topics || []).reduce((a, t) => a + (t.question_count || 0), 0);
 const IMP_ALIAS = { subject: ['subject', 'subject code', 'code'], topic: ['topic', 'topic name'], question: ['question', 'question text', 'question_text', 'text'], a: ['a', 'option a', 'option_a', 'optiona'], b: ['b', 'option b', 'option_b', 'optionb'], c: ['c', 'option c', 'option_c', 'optionc'], d: ['d', 'option d', 'option_d', 'optiond'], answer: ['answer', 'correct', 'correct answer', 'correct_answer', 'key'], year: ['year'], explanation: ['explanation', 'solution'], image_url: ['image', 'image_url', 'image file', 'picture'], source: ['source'], sort_order: ['sort_order', 'order'] };
@@ -2021,6 +2029,88 @@ function showPins(list) {
     <div class="m-actions"><button class="btn btn-ghost" data-action="modal-close">Done</button><button class="btn btn-primary" data-action="pins-csv">Download list</button></div>`, { dismissible: false });
 }
 ACTIONS['pins-csv'] = () => downloadText('student-logins.csv', toCSV([['name', 'code', 'pin', 'class'], ...window.__pins.map(s => [s.full_name, s.student_code, s.pin, s.class_name || ''])]));
+/* ---------- Question bank: view and delete (super admin) ---------- */
+const QL = { topic: null, q: '', page: 0, size: 20 };
+const findTopic = id => { for (const s of S.catalog || []) { const t = s.topics.find(x => String(x.id) === String(id)); if (t) return { s, t }; } return null; };
+
+function confirmDelete({ title, warning, run }) {
+  window.__del = run;
+  openModal(`<h3>${esc(title)}</h3><p class="muted small" style="margin:8px 0 14px">${esc(warning)} This cannot be undone.</p>
+    <form class="col" data-submit="delete-confirm">${errBox()}
+    <div class="field"><label class="label">Enter your password to confirm</label><input class="input" type="password" name="password" required autocomplete="current-password"></div>
+    <div class="m-actions"><button type="button" class="btn btn-ghost" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit" style="background:var(--bad)">Delete</button></div></form>`, { dismissible: false });
+}
+ACTIONS['delete-confirm'] = async f => {
+  await busy(f.querySelector('button[type=submit]'), async () => {
+    try {
+      const r = await window.__del(f.elements.password.value);
+      if (r && r.ok === false) throw new Error(r.error || 'Could not delete');
+      closeModal(); toast('Deleted', 'ok'); route();
+    } catch (e) { showErr(f, errMsg(e)); }
+  });
+};
+ACTIONS['subject-clear'] = el => { const s = S.catalog.find(x => String(x.id) === el.dataset.id); confirmDelete({ title: `Delete all ${s.name} questions?`, warning: `${subjCount(s)} question(s) will be removed. The subject and its topics stay.`, run: pw => api.deleteSubject(s.id, pw, true) }); };
+ACTIONS['subject-delete'] = el => { const s = S.catalog.find(x => String(x.id) === el.dataset.id); confirmDelete({ title: `Delete the subject ${s.name}?`, warning: `The subject, its ${s.topics.length} topic(s) and ${subjCount(s)} question(s) will be removed.`, run: pw => api.deleteSubject(s.id, pw, false) }); };
+ACTIONS['topic-delete'] = el => { const { s, t } = findTopic(el.dataset.id); confirmDelete({ title: `Delete the topic ${t.name}?`, warning: `The topic and its ${t.question_count} question(s) will be removed from ${s.name}.`, run: pw => api.deleteTopic(t.id, pw, false) }); };
+
+ACTIONS['qlist-open'] = async el => {
+  Object.assign(QL, { topic: el.dataset.id, q: '', page: 0 });
+  const { s, t } = findTopic(QL.topic);
+  openModal(`<h3>${esc(t.name)}</h3><p class="muted small">${esc(s.name)}</p>
+    <input class="input" placeholder="Search question text" data-input="qlist-search" style="margin-top:10px">
+    <div id="qlist" class="qlist"></div>
+    <div class="m-actions"><button class="btn btn-ghost del-btn" data-action="qlist-clear">Delete all in this topic</button><div class="grow"></div><button class="btn btn-ghost" data-action="qlist-close">Close</button></div>`, { wide: true, dismissible: false });
+  await loadQuestions();
+};
+async function loadQuestions() {
+  const box = $('#qlist'); if (!box) return;
+  let r;
+  try { r = await api.listQuestions(QL.topic, QL.q, QL.page, QL.size); if (!r || r.ok === false) throw new Error((r && r.error) || 'Could not load questions'); }
+  catch (e) { box.innerHTML = `<div class="alert err">${esc(errMsg(e))}</div>`; return; }
+  const pages = Math.max(1, Math.ceil(r.total / QL.size));
+  if (QL.page >= pages) { QL.page = pages - 1; return loadQuestions(); }
+  box.innerHTML = (r.rows.length ? r.rows.map((q, i) => `<div class="review-q"><div class="q-head"><span class="q-num">${QL.page * QL.size + i + 1} of ${r.total}${q.year ? ' · ' + esc(q.year) : ''}</span><button class="btn btn-ghost btn-sm del-btn" data-action="q-delete" data-id="${q.id}">Delete</button></div>
+    ${q.image_url ? `<div class="q-img"><img src="${esc(imgUrl(q.image_url))}" alt="Question diagram"></div>` : ''}${questionHtml(q.text)}
+    <div class="opts">${['A', 'B', 'C', 'D'].map(k => `<div class="opt static ${q.answer === k ? 'ok' : ''}"><b>${k}</b><span>${fmt(q[k.toLowerCase()])}</span></div>`).join('')}</div></div>`).join('')
+    : '<p class="muted small">No questions found.</p>')
+    + (pages > 1 ? `<div class="row between" style="margin-top:12px"><button class="btn btn-ghost btn-sm" data-action="qlist-page" data-step="-1" ${QL.page ? '' : 'disabled'}>Previous</button><span class="small muted">Page ${QL.page + 1} of ${pages}</span><button class="btn btn-ghost btn-sm" data-action="qlist-page" data-step="1" ${QL.page < pages - 1 ? '' : 'disabled'}>Next</button></div>` : '');
+}
+ACTIONS['qlist-search'] = debounce(el => { QL.q = el.value.trim(); QL.page = 0; loadQuestions(); }, 350);
+ACTIONS['qlist-page'] = el => { QL.page += +el.dataset.step; loadQuestions(); };
+ACTIONS['qlist-close'] = () => { closeModal(); route(); };
+ACTIONS['qlist-clear'] = () => { const { t } = findTopic(QL.topic); confirmDelete({ title: `Delete all questions in ${t.name}?`, warning: 'Every question in this topic will be removed. The topic stays.', run: pw => api.deleteTopic(t.id, pw, true) }); };
+ACTIONS['q-delete'] = async el => {
+  const typed = prompt('Delete this question? This cannot be undone.\nType DELETE to confirm:');
+  if (typed === null) return;
+  if (typed.trim() !== 'DELETE') return toast('You did not type DELETE. Nothing deleted.', 'warn');
+  try {
+    const r = await api.deleteQuestion(el.dataset.id);
+    if (r && r.ok === false) throw new Error(r.error || 'Could not delete');
+    toast('Question deleted', 'ok'); loadQuestions();
+  } catch (e) { toast(errMsg(e), 'err'); }
+};
+api.listQuestions = (topicId, q, page, size) => sbRpc('admin_list_questions', { p_token: AUTH.token, p_topic_id: +topicId, p_q: q, p_page: page, p_size: size });
+api.deleteQuestion = id => sbRpc('admin_delete_question', { p_token: AUTH.token, p_question_id: id });
+api.deleteTopic = (id, password, keepTopic) => sbRpc('admin_delete_topic', { p_token: AUTH.token, p_topic_id: id, p_password: password, p_keep_topic: keepTopic });
+api.deleteSubject = (id, password, keepSubject) => sbRpc('admin_delete_subject', { p_token: AUTH.token, p_subject_id: id, p_password: password, p_keep_subject: keepSubject });
+if (DEMO) {
+  const check = pw => { if (demoAuth('super').password !== pw) throw new Error('Wrong password'); };
+  const drop = test => { for (let i = DEMO_CAT.questions.length - 1; i >= 0; i--) if (test(DEMO_CAT.questions[i])) DEMO_CAT.questions.splice(i, 1); };
+  const dropItem = (list, id) => list.splice(list.findIndex(x => x.id === id), 1);
+  api.listQuestions = async (topicId, q, page, size) => {
+    const all = DEMO_CAT.questions.filter(x => String(x.topic_id) === String(topicId) && x.text.toLowerCase().includes(q.toLowerCase()));
+    return { ok: true, total: all.length, rows: all.slice(page * size, (page + 1) * size).map(x => ({ ...x, answer: x.correct })) };
+  };
+  api.deleteQuestion = async id => { demoAuth('super'); drop(x => String(x.id) === String(id)); return { ok: true }; };
+  api.deleteTopic = async (id, pw, keep) => { check(pw); drop(x => x.topic_id === id); if (!keep) dropItem(DEMO_CAT.topics, id); return { ok: true }; };
+  api.deleteSubject = async (id, pw, keep) => {
+    check(pw);
+    const ids = DEMO_CAT.topics.filter(t => t.subject_id === id).map(t => t.id);
+    drop(x => ids.includes(x.topic_id));
+    if (!keep) { ids.forEach(t => dropItem(DEMO_CAT.topics, t)); dropItem(DEMO_CAT.subjects, id); }
+    return { ok: true };
+  };
+}
 ACTIONS['subject-new'] = () => openModal(`<h3>Add a subject</h3><form class="col" data-submit="subject-create">${errBox()}
   <div class="field"><label class="label">Code (e.g. FMT)</label><input class="input" name="code" required maxlength="4"></div>
   <div class="field"><label class="label">Subject name</label><input class="input" name="name" required></div>
