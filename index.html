@@ -1764,12 +1764,38 @@ async function pgBank() {
   $('#page').innerHTML = `<div class="page-h"><div><h2>Question bank</h2><p>${num(total)} questions in ${cat.reduce((a, s) => a + s.topics.length, 0)} topics. Schools cannot see this list; students only see the questions in their own exam.</p></div>
     <div class="row wrap"><button class="btn btn-ghost" data-action="subject-new">Add subject</button><button class="btn btn-ghost" data-action="import-open" data-kind="topics">${ic('upload', 18)} Import topics</button><button class="btn btn-primary" data-action="import-open" data-kind="questions">${ic('upload', 18)} Import questions</button></div></div>
     <div class="col">${cat.map(s => `<div class="card"><div class="card-h"><h3>${ic('book', 20)} ${esc(s.name)} <span class="chip mono" style="font-weight:600">${esc(s.code)}</span></h3><div class="row gap-s" style="flex-wrap:wrap"><span class="chip ${subjCount(s) ? 'p' : ''}">${num(subjCount(s))} questions</span>
+        ${subjCount(s) ? `<button class="btn btn-ghost btn-sm" data-action="subject-download" data-id="${s.id}">Download CSV</button>` : ''}
         ${subjCount(s) ? `<button class="btn btn-ghost btn-sm del-btn" data-action="subject-clear" data-id="${s.id}">Delete all questions</button>` : ''}
         ${s.is_compulsory ? '' : `<button class="btn btn-ghost btn-sm del-btn" data-action="subject-delete" data-id="${s.id}">Delete subject</button>`}</div></div>
       ${s.topics.length ? `<div class="subj-grid">${s.topics.map(t => `<div class="subj" style="cursor:default"><span>${esc(t.name)}<small>${t.question_count} question${t.question_count === 1 ? '' : 's'}</small>
         <span class="topic-acts"><button type="button" class="link-btn" data-action="qlist-open" data-id="${t.id}">View questions</button><button type="button" class="link-btn del-btn" data-action="topic-delete" data-id="${t.id}">Delete topic</button></span></span></div>`).join('')}</div>` : '<p class="muted small">No topics yet. Import the topic list for this subject first.</p>'}</div>`).join('')}</div>`;
 }
 const subjCount = s => (s.topics || []).reduce((a, t) => a + (t.question_count || 0), 0);
+/* Super admin only: the server checks the admin token on every page it returns */
+ACTIONS['subject-download'] = async el => {
+  const s = S.catalog.find(x => String(x.id) === el.dataset.id);
+  const label = el.textContent, total = subjCount(s);
+  const rows = [['subject', 'topic', 'question', 'a', 'b', 'c', 'd', 'answer', 'year', 'explanation', 'image_url', 'source']];
+  el.disabled = true;
+  try {
+    for (const t of s.topics) {
+      let page = 0, size = 100, got = 0, count = t.question_count || 0;
+      while (got < count) {
+        const r = await api.listQuestions(t.id, '', page, size);
+        if (!r || r.ok === false) throw new Error((r && r.error) || 'Could not load questions');
+        if (!r.rows.length) break;
+        count = r.total;
+        if (page === 0 && r.rows.length < count) size = r.rows.length; // server may cap the page size
+        r.rows.forEach(q => rows.push([s.code, t.name, q.text, q.a, q.b, q.c, q.d, q.answer, q.year, q.explanation, q.image_url, q.source]));
+        got += r.rows.length; page++;
+        el.textContent = `Downloading ${rows.length - 1} of ${total}`;
+      }
+    }
+    downloadText(s.code + '-questions.csv', '\ufeff' + toCSV(rows));
+    toast(num(rows.length - 1) + ' questions downloaded', 'ok');
+  } catch (e) { toast(errMsg(e), 'err'); }
+  el.disabled = false; el.textContent = label;
+};
 const IMP_ALIAS = { subject: ['subject', 'subject code', 'code'], topic: ['topic', 'topic name'], question: ['question', 'question text', 'question_text', 'text'], a: ['a', 'option a', 'option_a', 'optiona'], b: ['b', 'option b', 'option_b', 'optionb'], c: ['c', 'option c', 'option_c', 'optionc'], d: ['d', 'option d', 'option_d', 'optiond'], answer: ['answer', 'correct', 'correct answer', 'correct_answer', 'key'], year: ['year'], explanation: ['explanation', 'solution'], image_url: ['image', 'image_url', 'image file', 'picture'], source: ['source'], sort_order: ['sort_order', 'order'] };
 ACTIONS['import-open'] = el => {
   const kind = el.dataset.kind, tpl = kind === 'topics' ? 'topics-template.csv' : 'questions-template.csv';
